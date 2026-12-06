@@ -88,3 +88,34 @@ class GithubClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnassignedIssuePassTest(unittest.TestCase):
+    def test_pull_requests_are_not_issues(self) -> None:
+        client = GithubClient()
+        client.request = lambda endpoint, fields=None: [
+            {"number": 1, "title": "real issue", "html_url": "u1", "labels": []},
+            {"number": 2, "title": "a PR", "html_url": "u2", "labels": [], "pull_request": {"url": "x"}},
+        ]
+        issues = client.unassigned_open_issues("example/project")
+        self.assertEqual([issue.number for issue in issues], [1])
+
+    def test_issues_carry_their_labels(self) -> None:
+        client = GithubClient()
+        client.request = lambda endpoint, fields=None: [
+            {"number": 3, "title": "bug", "html_url": "u3", "labels": [{"name": "bug"}]},
+        ]
+        issues = client.unassigned_open_issues("example/project")
+        self.assertEqual(issues[0].labels, ["bug"])
+
+    def test_query_asks_for_unassigned_open_issues(self) -> None:
+        seen = {}
+        client = GithubClient()
+        def request(endpoint, fields=None):
+            seen["endpoint"] = endpoint
+            return []
+        client.request = request
+        client.unassigned_open_issues("example/project", limit=25)
+        self.assertIn("assignee=none", seen["endpoint"])
+        self.assertIn("state=open", seen["endpoint"])
+        self.assertIn("per_page=25", seen["endpoint"])

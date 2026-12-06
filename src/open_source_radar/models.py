@@ -35,6 +35,9 @@ class RepositoryCandidate:
     has_contributing: bool = False
     has_ci: bool = False
     has_tests: bool = False
+    external_merge_count: int = 0
+    external_merge_total: int = 0
+    external_merge_checked: bool = False
     issues: list[IssueCandidate] = field(default_factory=list)
     project_score: int = 0
     contribution_score: int = 0

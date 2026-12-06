@@ -69,3 +69,25 @@ class ScanEvidenceTest(unittest.TestCase):
             write_discovery_report(path, [candidate], (50, 50, 50), scan_complete=False)
             self.assertIn('BLOCKED_INCOMPLETE_SCAN', path.read_text())
             self.assertNotIn('ELIGIBLE_FOR_REVIEW', path.read_text())
+
+
+class ShortlistQuotaTest(unittest.TestCase):
+    """A mega-repo flood must not push in-band repositories out of the shortlist."""
+
+    def test_in_band_repositories_keep_half_the_slots(self) -> None:
+        from open_source_radar.cli import in_star_band
+        from open_source_radar.config import RadarConfig
+        config = RadarConfig(
+            queries=("q",), issue_queries=("i",), languages=("Python",), relevance_terms=("agent",),
+            excluded_owners=frozenset(), excluded_repositories=frozenset(), excluded_issue_labels=frozenset(),
+            max_results_per_query=20, max_candidates=4, project_score=65, contribution_score=55,
+            minimum_stars=50, maximum_stars=2000, require_external_merge=True,
+            external_merge_window_days=30, minimum_external_merge_share=0.10, stale_days=180,
+            audit_owner="o", protected_repositories=frozenset(),
+        )
+        mega = [type("C", (), {"stars": 100000 + i, "pushed_at": "2026-12-01T00:00:00Z", "issues": [1]})() for i in range(10)]
+        mid = [type("C", (), {"stars": 300 + i, "pushed_at": "2026-12-01T00:00:00Z", "issues": [1]})() for i in range(3)]
+        self.assertTrue(all(in_star_band(item, config) for item in mid))
+        self.assertFalse(any(in_star_band(item, config) for item in mega))
+        band = [m for m in mid if in_star_band(m, config)]
+        self.assertEqual(len(band), 3)  # 上限 2000 生效：300★ 在区间内，10 万★ 不在

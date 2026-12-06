@@ -13,6 +13,11 @@ from .scoring import audit_repository, score_candidate
 from .superagent import build_ticket_feed
 
 
+def in_star_band(candidate, config: RadarConfig) -> bool:
+    """True when the repository sits inside the configured mid-tier star band."""
+    return config.minimum_stars <= candidate.stars <= config.maximum_stars
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Discover valuable open-source contribution opportunities")
     parser.add_argument("--config", type=Path, default=Path("radar.json"))
@@ -79,7 +84,20 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
     # Issue discovery must obey the same repository policy as repository search.
     found = {key: candidate for key, candidate in found.items() if not candidate.archived and not candidate.fork}
     previous = _load_previous(state_dir / "state.json")
-    shortlist = sorted(found.values(), key=lambda item: (bool(item.issues), item.stars, item.pushed_at), reverse=True)[: config.max_candidates]
+    # The shortlist used to be "repos with issues, then stars descending", which
+    # let mega-repositories occupy every slot and pushed every mid-tier repository
+    # out before scoring. Reserve half of the slots for repositories inside the
+    # configured star band, then fill the rest by stars.
+    with_issues = [item for item in found.values() if item.issues]
+    without_issues = [item for item in found.values() if not item.issues]
+    in_band = sorted((item for item in with_issues if in_star_band(item, config)),
+                     key=lambda item: (item.stars, item.pushed_at), reverse=True)
+    out_of_band = sorted((item for item in with_issues if not in_star_band(item, config)),
+                         key=lambda item: (item.stars, item.pushed_at), reverse=True)
+    quota = max(1, config.max_candidates // 2)
+    shortlist = in_band[:quota] + out_of_band[: max(0, config.max_candidates - len(in_band[:quota]))]
+    if len(shortlist) < config.max_candidates:
+        shortlist = shortlist + sorted(without_issues, key=lambda item: item.stars, reverse=True)[: config.max_candidates - len(shortlist)]
     candidates = []
     for candidate in shortlist:
         try:
@@ -87,8 +105,37 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
         except GithubError as error:
             candidate.reasons.append(f"enrichment warning: {error}")
             errors.append({"stage": "enrichment", "repo": candidate.full_name, "error": str(error)})
+        # Label-free issue pass: the search queries are label-scoped, so merge in
+        # each shortlisted repository's own unassigned issues before scoring.
+        try:
+            extra = client.unassigned_open_issues(candidate.full_name)
+            known = {issue.number for issue in candidate.issues}
+            added = 0
+            for issue in extra:
+                if issue.number in known:
+                    continue
+                if {label.lower() for label in issue.labels} & config.excluded_issue_labels:
+                    continue
+                candidate.issues.append(issue)
+                known.add(issue.number)
+                added += 1
+            if added:
+                candidate.issues.sort(key=lambda item: item.updated_at, reverse=True)
+                candidate.reasons.append(f"+{added} unlabelled unassigned issues from repo scan")
+        except GithubError as error:
+            candidate.reasons.append(f"unassigned issue scan failed: {error}")
+        # Farm filter: prefer repositories where outsiders actually land merges.
+        try:
+            external, total = client.recent_merge_stats(
+                candidate.full_name, config.external_merge_window_days
+            )
+            candidate.external_merge_count = external
+            candidate.external_merge_total = total
+            candidate.external_merge_checked = True
+        except GithubError as error:
+            candidate.reasons.append(f"external merge check failed: {error}")
         candidates.append(score_candidate(candidate, config, previous.get(candidate.full_name.lower())))
-    candidates.sort(key=lambda item: (item.contribution_score, item.project_score, item.stars), reverse=True)
+    candidates.sort(key=lambda item: (in_star_band(item, config), item.contribution_score, item.project_score, item.stars), reverse=True)
     stamp = datetime.now().astimezone().date().isoformat()
     reports = state_dir / "reports"
     write_discovery_report(
@@ -97,10 +144,22 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
         (config.project_score, config.contribution_score, config.minimum_stars),
         scan_complete=not errors,
         max_idle_days=config.stale_days,
+        maximum_stars=config.maximum_stars,
+        require_external_merge=config.require_external_merge,
+        minimum_external_merge_share=config.minimum_external_merge_share,
     )
     eligible = [
         item for item in candidates
-        if is_eligible(item, config.project_score, config.contribution_score, config.minimum_stars, max_idle_days=config.stale_days)
+        if is_eligible(
+            item,
+            config.project_score,
+            config.contribution_score,
+            config.minimum_stars,
+            maximum_stars=config.maximum_stars,
+            require_external_merge=config.require_external_merge,
+            minimum_external_merge_share=config.minimum_external_merge_share,
+            max_idle_days=config.stale_days,
+        )
     ]
     status = ("PARTIAL" if candidates else "FAILED") if errors else ("SUCCESS" if eligible else "NO_CANDIDATES")
     generated = datetime.now(timezone.utc)

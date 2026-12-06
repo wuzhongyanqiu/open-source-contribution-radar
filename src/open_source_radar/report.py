@@ -15,7 +15,7 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def write_discovery_report(path: Path, candidates: list[RepositoryCandidate], thresholds: tuple[int, int, int], *, scan_complete: bool = True, max_idle_days: int = 180) -> None:
+def write_discovery_report(path: Path, candidates: list[RepositoryCandidate], thresholds: tuple[int, int, int], *, scan_complete: bool = True, max_idle_days: int = 180, maximum_stars: int | None = None, require_external_merge: bool = False, minimum_external_merge_share: float = 0.0) -> None:
     project_threshold, contribution_threshold, minimum_stars = thresholds
     lines = [
         "# Open-source contribution radar",
@@ -27,7 +27,7 @@ def write_discovery_report(path: Path, candidates: list[RepositoryCandidate], th
         "",
     ]
     for index, candidate in enumerate(candidates, 1):
-        eligible = scan_complete and is_eligible(candidate, project_threshold, contribution_threshold, minimum_stars, max_idle_days=max_idle_days)
+        eligible = scan_complete and is_eligible(candidate, project_threshold, contribution_threshold, minimum_stars, maximum_stars=maximum_stars, require_external_merge=require_external_merge, minimum_external_merge_share=minimum_external_merge_share, max_idle_days=max_idle_days)
         lines.extend([
             f"## {index}. [{candidate.full_name}]({candidate.url})",
             "",
@@ -36,6 +36,9 @@ def write_discovery_report(path: Path, candidates: list[RepositoryCandidate], th
             f"- Contribution score: {candidate.contribution_score}/100",
             f"- Language: {candidate.language or 'unknown'}; stars: {candidate.stars}; forks: {candidate.forks}",
             f"- License: {candidate.license_id or 'unknown'}; last push: {candidate.pushed_at or 'unknown'}",
+            f"- External merges ({'checked' if candidate.external_merge_checked else 'unverified'}): "
+            f"{candidate.external_merge_count}/{candidate.external_merge_total} "
+            f"({external_merge_share(candidate) * 100:.0f}%)",
             f"- Signals: {'; '.join(candidate.reasons)}",
             "",
         ])
@@ -71,17 +74,33 @@ def write_account_report(path: Path, owner: str, repositories: list[AccountRepos
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def is_eligible(candidate: RepositoryCandidate, project_threshold: int, contribution_threshold: int, minimum_stars: int = 0, *, max_idle_days: int = 180, now: datetime | None = None) -> bool:
+def external_merge_share(candidate: RepositoryCandidate) -> float:
+    if candidate.external_merge_total <= 0:
+        return 0.0
+    return candidate.external_merge_count / candidate.external_merge_total
+
+
+def is_eligible(candidate: RepositoryCandidate, project_threshold: int, contribution_threshold: int, minimum_stars: int = 0, *, maximum_stars: int | None = None, require_external_merge: bool = False, minimum_external_merge_share: float = 0.0, max_idle_days: int = 180, now: datetime | None = None) -> bool:
     try:
         pushed_at = datetime.fromisoformat(candidate.pushed_at.replace("Z", "+00:00"))
         age = ((now or datetime.now(timezone.utc)) - pushed_at).days
         recently_active = 0 <= age <= max_idle_days
     except (ValueError, TypeError):
         recently_active = False
+    within_star_band = candidate.stars >= minimum_stars and (
+        maximum_stars is None or candidate.stars <= maximum_stars
+    )
+    # Fail closed: an unverified repository never passes the farm filter.
+    farm_ok = (not require_external_merge) or (
+        candidate.external_merge_checked
+        and candidate.external_merge_count > 0
+        and external_merge_share(candidate) >= minimum_external_merge_share
+    )
     return (
         candidate.project_score >= project_threshold
         and candidate.contribution_score >= contribution_threshold
-        and candidate.stars >= minimum_stars
+        and within_star_band
+        and farm_ok
         and bool(candidate.issues)
         and bool(candidate.license_id)
         and candidate.license_id != "NOASSERTION"

@@ -4,6 +4,7 @@ import base64
 import json
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -70,6 +71,67 @@ class GithubClient:
             full_name = repository_url.split(marker, 1)[1]
             results.append((full_name, self._issue(item)))
         return results
+
+    def recent_merge_stats(self, full_name: str, window_days: int = 30) -> tuple[int, int]:
+        """(external merges, total human merges) inside the window.
+
+        This is the farm filter: a repository whose recent merges are nearly all
+        the maintainer's own work is a self-driven issue queue, not an opening
+        for outside contributors. Bot merges are excluded from both numbers so a
+        dependabot-heavy repository cannot dilute the ratio. Search API is
+        throttled by ``request`` itself.
+        """
+        owner = full_name.split("/", 1)[0].lower()
+        since = (datetime.now(timezone.utc) - timedelta(days=window_days)).date().isoformat()
+        query = f"repo:{full_name} is:pr is:merged merged:>={since}"
+        external = 0
+        total = 0
+        for page in (1, 2):
+            payload = self.request(
+                "search/issues",
+                {"q": query, "sort": "updated", "order": "desc", "per_page": "100", "page": str(page)},
+            )
+            items = payload.get("items") or []
+            for item in items:
+                login = str(((item.get("user") or {}).get("login")) or "").lower()
+                if not login:
+                    continue
+                if login.endswith("[bot]") or login.endswith("-bot") or login in {"github-actions", "dependabot"}:
+                    continue
+                total += 1
+                if login != owner:
+                    external += 1
+            if len(items) < 100:
+                break
+        return external, total
+
+    def unassigned_open_issues(self, full_name: str, limit: int = 50) -> list[IssueCandidate]:
+        """Open issues with no assignee, regardless of labels.
+
+        Issue discovery through search needs a query, and the queries we use are
+        label-scoped, so a repository whose actionable issues carry no
+        "good first issue"/"help wanted" label is invisible to that path. This
+        per-repository call closes that gap for the candidates we already
+        shortlisted: one request per repository instead of one global query.
+        """
+        owner, name = full_name.split("/", 1)
+        items = self.request(
+            f"repos/{quote(owner)}/{quote(name)}/issues"
+            f"?state=open&assignee=none&sort=updated&direction=desc&per_page={max(1, min(100, limit))}"
+        )
+        issues: list[IssueCandidate] = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("pull_request"):
+                continue
+            try:
+                issues.append(self._issue(item))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return issues
+
+    def count_recent_external_merges(self, full_name: str, window_days: int = 30) -> int:
+        """External merges only; see ``recent_merge_stats`` for the total."""
+        return self.recent_merge_stats(full_name, window_days)[0]
 
     def enrich(self, candidate: RepositoryCandidate) -> RepositoryCandidate:
         owner, name = candidate.full_name.split("/", 1)

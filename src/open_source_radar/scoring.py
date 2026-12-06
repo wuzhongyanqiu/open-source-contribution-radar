@@ -49,7 +49,10 @@ def score_candidate(
         + min(15, popularity)
         + (10 if matched else 0),
     )
-    candidate.reasons = [
+    # Keep notes collected during enrichment (failed farm check, label-free pass,
+    # enrichment warnings) so a silent failure cannot look like a clean scan.
+    collected = list(candidate.reasons)
+    candidate.reasons = collected + [
         f"relevance {relevance}/25" + (f" ({', '.join(matched[:4])})" if matched else ""),
         f"activity {activity}/20 ({age_days} days since push)",
         f"popularity {popularity}/20 ({candidate.stars} stars)",

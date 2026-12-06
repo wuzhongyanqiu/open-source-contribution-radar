@@ -20,9 +20,21 @@ class RadarConfig:
     project_score: int
     contribution_score: int
     minimum_stars: int
+    maximum_stars: int
+    require_external_merge: bool
+    external_merge_window_days: int
+    minimum_external_merge_share: float
     stale_days: int
     audit_owner: str
     protected_repositories: frozenset[str]
+
+
+def _share(value: Any) -> float:
+    """Accept 0.10 or 10 (percent) and clamp to 0..1."""
+    number = float(value or 0)
+    if number > 1:
+        number = number / 100.0
+    return max(0.0, min(1.0, number))
 
 
 def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -53,6 +65,10 @@ def load_config(path: Path) -> RadarConfig:
         project_score=max(0, min(100, int(thresholds.get("project_score", 55)))),
         contribution_score=max(0, min(100, int(thresholds.get("contribution_score", 55)))),
         minimum_stars=max(0, int(thresholds.get("minimum_stars", 0))),
+        maximum_stars=max(0, int(thresholds.get("maximum_stars", 1_000_000))),
+        require_external_merge=bool(thresholds.get("require_external_merge", False)),
+        external_merge_window_days=max(1, int(thresholds.get("external_merge_window_days", 30))),
+        minimum_external_merge_share=_share(thresholds.get("minimum_external_merge_share", 0)),
         stale_days=max(30, int(thresholds.get("max_repository_age_without_push_days", 180))),
         audit_owner=str(audit.get("owner", "")).strip(),
         protected_repositories=frozenset(str(item).lower() for item in audit.get("protected_repositories", [])),

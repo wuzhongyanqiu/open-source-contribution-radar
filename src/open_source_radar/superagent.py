@@ -47,6 +47,9 @@ def build_ticket_feed(
                 config.project_score,
                 config.contribution_score,
                 config.minimum_stars,
+                maximum_stars=config.maximum_stars,
+                require_external_merge=config.require_external_merge,
+                minimum_external_merge_share=config.minimum_external_merge_share,
                 max_idle_days=config.stale_days,
                 now=generated_at,
             ):

@@ -24,6 +24,10 @@ def config() -> RadarConfig:
         project_score=55,
         contribution_score=55,
         minimum_stars=50,
+        maximum_stars=2000,
+        require_external_merge=True,
+        external_merge_window_days=30,
+        minimum_external_merge_share=0.10,
         stale_days=180,
         audit_owner="owner",
         protected_repositories=frozenset({"production"}),
@@ -156,3 +160,57 @@ class ScoringTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StarBandAndFarmFilterTest(unittest.TestCase):
+    def _candidate(self, **overrides):
+        base = dict(
+            full_name="example/mid-tier", url="", description="agent tooling",
+            language="Python", topics=["agent"], stars=800, forks=20, open_issues=3,
+            pushed_at=NOW.isoformat(), created_at=NOW.isoformat(), license_id="MIT",
+            archived=False, fork=False,
+            issues=[IssueCandidate(1, "Fix bug", "", ["help wanted"], "", "")],
+            project_score=90, contribution_score=90,
+        )
+        base.update(overrides)
+        return RepositoryCandidate(**base)
+
+    SHARE = 0.10
+
+    def test_star_ceiling_excludes_mega_repo(self):
+        big = self._candidate(stars=120_000, external_merge_count=9, external_merge_total=9, external_merge_checked=True)
+        self.assertFalse(is_eligible(big, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+    def test_farm_without_external_merges_is_ineligible(self):
+        farm = self._candidate(external_merge_count=0, external_merge_total=37, external_merge_checked=True)
+        self.assertFalse(is_eligible(farm, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+    def test_unverified_external_merge_fails_closed(self):
+        unknown = self._candidate(external_merge_count=0, external_merge_total=0, external_merge_checked=False)
+        self.assertFalse(is_eligible(unknown, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+    def test_mid_tier_with_external_merges_is_eligible(self):
+        ok = self._candidate(external_merge_count=4, external_merge_total=8, external_merge_checked=True)
+        self.assertTrue(is_eligible(ok, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+    def test_low_external_share_is_ineligible_even_with_one_merge(self):
+        # yeongseon-shaped: 1 external merge out of 23 is 4%, below the 10% floor.
+        farm = self._candidate(external_merge_count=1, external_merge_total=23, external_merge_checked=True)
+        self.assertFalse(is_eligible(farm, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+    def test_share_is_computed_from_human_merges_only(self):
+        ok = self._candidate(external_merge_count=18, external_merge_total=69, external_merge_checked=True)
+        self.assertTrue(is_eligible(ok, 65, 55, 50, maximum_stars=2000, require_external_merge=True, minimum_external_merge_share=self.SHARE))
+
+
+class ReasonPreservationTest(unittest.TestCase):
+    def test_enrichment_notes_survive_scoring(self) -> None:
+        candidate = RepositoryCandidate(
+            full_name="example/agent", url="", description="agent tooling", language="Python",
+            topics=["agent"], stars=120, forks=3, open_issues=2,
+            pushed_at=NOW.isoformat(), created_at=NOW.isoformat(), license_id="MIT",
+            archived=False, fork=False, reasons=["farm check failed: timeout"],
+        )
+        scored = score_candidate(candidate, config(), {}, now=NOW)
+        self.assertIn("farm check failed: timeout", scored.reasons)
+        self.assertTrue(any(reason.startswith("relevance") for reason in scored.reasons))

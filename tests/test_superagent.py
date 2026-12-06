@@ -18,6 +18,7 @@ class SuperagentFeedTest(unittest.TestCase):
             1000, 10, 1, self.now.isoformat(), self.now.isoformat(), "MIT", False, False,
             issues=[IssueCandidate(7, "Fix bounded bug", "https://github.com/example/agent/issues/7", ["help wanted"], "", "")],
             project_score=90, contribution_score=85,
+            external_merge_count=3, external_merge_total=8, external_merge_checked=True,
         )
 
     def test_eligible_issue_becomes_observe_only_ticket(self) -> None:
