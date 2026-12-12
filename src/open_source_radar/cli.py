@@ -95,7 +95,10 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
     out_of_band = sorted((item for item in with_issues if not in_star_band(item, config)),
                          key=lambda item: (item.stars, item.pushed_at), reverse=True)
     quota = max(1, config.max_candidates // 2)
-    shortlist = in_band[:quota] + out_of_band[: max(0, config.max_candidates - len(in_band[:quota]))]
+    reserved = in_band[:quota]
+    shortlist = reserved + out_of_band[:config.max_candidates - len(reserved)]
+    # Do not leave reserved space for out-of-band projects when that pool runs dry.
+    shortlist.extend(in_band[quota:quota + config.max_candidates - len(shortlist)])
     if len(shortlist) < config.max_candidates:
         shortlist = shortlist + sorted(without_issues, key=lambda item: item.stars, reverse=True)[: config.max_candidates - len(shortlist)]
     candidates = []
@@ -124,6 +127,7 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
                 candidate.reasons.append(f"+{added} unlabelled unassigned issues from repo scan")
         except GithubError as error:
             candidate.reasons.append(f"unassigned issue scan failed: {error}")
+            errors.append({"stage": "unassigned_issues", "repo": candidate.full_name, "error": str(error)})
         # Farm filter: prefer repositories where outsiders actually land merges.
         try:
             external, total = client.recent_merge_stats(
@@ -134,6 +138,7 @@ def _scan(config: RadarConfig, state_dir: Path, client: GithubClient) -> int:
             candidate.external_merge_checked = True
         except GithubError as error:
             candidate.reasons.append(f"external merge check failed: {error}")
+            errors.append({"stage": "external_merges", "repo": candidate.full_name, "error": str(error)})
         candidates.append(score_candidate(candidate, config, previous.get(candidate.full_name.lower())))
     candidates.sort(key=lambda item: (in_star_band(item, config), item.contribution_score, item.project_score, item.stars), reverse=True)
     stamp = datetime.now().astimezone().date().isoformat()

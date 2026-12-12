@@ -10,6 +10,49 @@ from open_source_radar.github import GithubError
 
 
 class ScanEvidenceTest(unittest.TestCase):
+    def test_missing_issue_or_merge_evidence_preserves_complete_baseline(self):
+        from open_source_radar.models import RepositoryCandidate
+        config = load_config(Path(__file__).parents[1] / "radar.json")
+        for method, stage in (("recent_merge_stats", "external_merges"),
+                              ("unassigned_open_issues", "unassigned_issues")):
+            with self.subTest(stage=stage), TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                original = '{"repositories":{"demo/app":{"stars":99}}}'
+                (state / "state.json").write_text(original)
+                client = Mock()
+                client.search_repositories.return_value = [RepositoryCandidate(
+                    "demo/app", "", "", "Python", [], 101, 0, 1, "", "", "MIT", False, False)]
+                client.search_issues.return_value = []
+                client.recent_merge_stats.return_value = (1, 2)
+                client.unassigned_open_issues.return_value = []
+                getattr(client, method).side_effect = GithubError("offline")
+                self.assertEqual(_scan(config, state, client), 1)
+                attempt = json.loads(next((state / "runs").glob("*.json")).read_text())
+                self.assertEqual(attempt["status"], "PARTIAL")
+                self.assertEqual(attempt["eligible_count"], 0)
+                self.assertEqual([e["stage"] for e in attempt["errors"]], [stage])
+                self.assertEqual((state / "state.json").read_text(), original)
+
+    def test_in_band_issues_can_fill_uncontested_slots(self):
+        from dataclasses import replace
+        from open_source_radar.models import RepositoryCandidate, IssueCandidate
+        config = replace(load_config(Path(__file__).parents[1] / "radar.json"), max_candidates=4)
+        client = Mock()
+        client.search_repositories.return_value = []
+        issue = IssueCandidate(1, "fix", "", [], "", "")
+        client.search_issues.return_value = [(f"demo/repo{i}", issue) for i in range(5)]
+        client.get_repository.side_effect = lambda name: RepositoryCandidate(
+            name, "", "", "Python", [], config.minimum_stars + int(name[-1]), 0, 1,
+            "2026-11-01T00:00:00Z", "", "MIT", False, False,
+        )
+        client.unassigned_open_issues.return_value = []
+        client.recent_merge_stats.return_value = (2, 4)
+        with TemporaryDirectory() as tmp:
+            self.assertEqual(_scan(config, Path(tmp), client), 0)
+            scanned = json.loads(next((Path(tmp) / "runs").glob("*.json")).read_text())
+            self.assertEqual({x["full_name"] for x in scanned["candidates"]},
+                             {"demo/repo1", "demo/repo2", "demo/repo3", "demo/repo4"})
+
     def test_api_failure_preserves_baseline_and_retains_each_attempt(self):
         config = load_config(Path(__file__).parents[1] / "radar.json")
         client = Mock()

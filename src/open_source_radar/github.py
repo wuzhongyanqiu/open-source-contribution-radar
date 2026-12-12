@@ -91,7 +91,11 @@ class GithubClient:
                 "search/issues",
                 {"q": query, "sort": "updated", "order": "desc", "per_page": "100", "page": str(page)},
             )
-            items = payload.get("items") or []
+            if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+                raise GithubError("GitHub merge search returned invalid results")
+            if payload.get("incomplete_results"):
+                raise GithubError("GitHub merge search returned incomplete results")
+            items = payload["items"]
             for item in items:
                 login = str(((item.get("user") or {}).get("login")) or "").lower()
                 if not login:
@@ -120,7 +124,9 @@ class GithubClient:
             f"?state=open&assignee=none&sort=updated&direction=desc&per_page={max(1, min(100, limit))}"
         )
         issues: list[IssueCandidate] = []
-        for item in items if isinstance(items, list) else []:
+        if not isinstance(items, list):
+            raise GithubError("GitHub issue list returned invalid results")
+        for item in items:
             if not isinstance(item, dict) or item.get("pull_request"):
                 continue
             try:

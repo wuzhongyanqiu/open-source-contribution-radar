@@ -6,6 +6,16 @@ from open_source_radar.github import GithubClient, GithubError
 
 
 class GithubClientTest(unittest.TestCase):
+    def test_merge_and_issue_evidence_must_be_complete(self):
+        client = GithubClient()
+        client.request = lambda *args, **kwargs: {"incomplete_results": True, "items": []}
+        with self.assertRaisesRegex(GithubError, "incomplete"):
+            client.recent_merge_stats("demo/app")
+        client.request = lambda *args, **kwargs: {"message": "unexpected response"}
+        for method in (client.unassigned_open_issues, client.recent_merge_stats):
+            with self.assertRaisesRegex(GithubError, "invalid"):
+                method("demo/app")
+
     def test_github_templates_do_not_claim_contributing_or_ci(self) -> None:
         candidate = GithubClient._repository({"full_name": "example/project", "html_url": "https://github.com/example/project"})
         client = GithubClient()
