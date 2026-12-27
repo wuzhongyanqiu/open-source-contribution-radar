@@ -2,7 +2,7 @@
 
 Open Source Contribution Radar finds actively maintained projects, explains why they are worth attention, and surfaces concrete issues that can become responsible contributions. It also audits a GitHub account for empty, abandoned, or low-signal repositories without deleting anything.
 
-The project is deliberately conservative: discovery is automated, but public contribution is gated by repository policy, reproducible tests, and human-reviewable evidence. Scheduled agents may create at most one **Draft PR** per day. They may never merge, force-push, delete repositories, or submit bulk cosmetic changes.
+The local 08:00 DSH open-source digest reviews public evidence and records potential contributions. It never claims issues, comments, forks repositories or opens pull requests. A separate, explicitly authorized contribution can proceed through the [publication gates](CONTRIBUTION_POLICY.md) after reproducible validation. Never merge, force-push, delete repositories or submit bulk cosmetic changes.
 
 ## What it does
 
